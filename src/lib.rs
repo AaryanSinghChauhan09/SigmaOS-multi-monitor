@@ -23,8 +23,9 @@ pub struct Output {
 /// One video mode.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mode {
-    pub name: String, // "1920x1080"
-    pub clock_mhz: f64,
+    pub name: String,   // "1920x1080"
+    pub rate_hz: f64,   // refresh from xrandr rate field
+    pub clock_mhz: f64, // 0 when timing block absent
     pub h_active: u32,
     pub h_sync: u32,
     pub h_total: u32,
@@ -32,14 +33,16 @@ pub struct Mode {
     pub v_sync: u32,
     pub v_total: u32,
     pub interlaced: bool,
+    pub has_timing: bool,
 }
 
 impl Mode {
     pub fn refresh(&self) -> f64 {
-        if self.h_total == 0 || self.v_total == 0 {
-            return 0.0;
+        if self.has_timing && self.h_total > 0 && self.v_total > 0 {
+            self.clock_mhz * 1_000_000.0 / (self.h_total as f64 * self.v_total as f64)
+        } else {
+            self.rate_hz
         }
-        self.clock_mhz * 1_000_000.0 / (self.h_total as f64 * self.v_total as f64)
     }
 }
 
@@ -54,23 +57,24 @@ pub fn parse_mode(line: &str) -> Option<Mode> {
         return None;
     }
     let rate_s = it.next()?; // "60.02*+" or "60.00"
-    let _current = rate_s.contains('*');
+    let rate_hz: f64 = rate_s.trim_end_matches(&['*', '+', 'i'][..]).parse().ok()?;
     let interlaced = name.ends_with('i') || rate_s.ends_with('i');
-    let clock_mhz: f64 = it.next()?.parse().ok()?; // pixel clock MHz
+    // optional pixel-clock + timing block (absent on some drivers)
+    let clock_mhz: f64 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
     let nums: Vec<u32> = it.filter_map(|s| s.parse().ok()).collect();
-    if nums.len() < 8 {
-        return None;
-    }
+    let has_timing = nums.len() >= 8 && clock_mhz > 0.0;
     Some(Mode {
         name,
+        rate_hz,
         clock_mhz,
-        h_active: nums[0],
-        h_sync: nums[1],
-        h_total: nums[3],
-        v_active: nums[4],
-        v_sync: nums[5],
-        v_total: nums[7],
+        h_active: if has_timing { nums[0] } else { 0 },
+        h_sync: if has_timing { nums[1] } else { 0 },
+        h_total: if has_timing { nums[3] } else { 0 },
+        v_active: if has_timing { nums[4] } else { 0 },
+        v_sync: if has_timing { nums[5] } else { 0 },
+        v_total: if has_timing { nums[7] } else { 0 },
         interlaced,
+        has_timing,
     })
 }
 
