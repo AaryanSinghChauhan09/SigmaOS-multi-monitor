@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 fn main() {
     let outs = multi_monitor::live();
     let conn = multi_monitor::connected(&outs);

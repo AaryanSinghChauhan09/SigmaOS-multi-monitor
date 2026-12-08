@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-multi-monitor — xrandr output/mode inventory.
 //!
 //! Parses `xrandr` (full, not --listmonitors) into connected
