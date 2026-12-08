@@ -1,240 +1,247 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-multi-monitor: multi monitor component model.
+//! SigmaOS-multi-monitor — xrandr output/mode inventory.
 //!
-//! Real implementation: monitors, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Parses `xrandr` (full, not --listmonitors) into connected
+//! outputs, available modes, current mode, and position —
+//! for multi-monitor layout tools.
 
-use std::collections::BTreeMap;
-use std::fmt;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Monitor {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+/// One monitor output.
+#[derive(Debug, Clone)]
+pub struct Output {
+    pub name: String, // eDP-1, HDMI-1
+    pub connected: bool,
+    pub primary: bool,
+    pub current_mode: Option<String>,
+    pub width_px: Option<u32>,
+    pub height_px: Option<u32>,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub width_mm: Option<u32>,
+    pub height_mm: Option<u32>,
+    pub modes: Vec<Mode>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+/// One video mode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mode {
+    pub name: String, // "1920x1080"
+    pub clock_mhz: f64,
+    pub h_active: u32,
+    pub h_sync: u32,
+    pub h_total: u32,
+    pub v_active: u32,
+    pub v_sync: u32,
+    pub v_total: u32,
+    pub interlaced: bool,
 }
 
-#[derive(Debug)]
-pub enum MultiMonitorError {
-    EmptyMonitorName,
-    DuplicateMonitor(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for MultiMonitorError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyMonitorName => write!(f, "monitor name must not be empty"),
-            Self::DuplicateMonitor(id) => write!(f, "duplicate monitor {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
+impl Mode {
+    pub fn refresh(&self) -> f64 {
+        if self.h_total == 0 || self.v_total == 0 {
+            return 0.0;
         }
+        self.clock_mhz * 1_000_000.0 / (self.h_total as f64 * self.v_total as f64)
     }
 }
 
-impl std::error::Error for MultiMonitorError {}
-
-pub struct MultiMonitor {
-    pub name: String,
-    monitors: BTreeMap<String, Monitor>,
-    events: BTreeMap<String, Event>,
+/// Parse one mode line:
+/// "  1920x1080     60.02*+ 148.50  1920 2008 2052 2200  1080 1084 1089 1125"
+/// name, refresh(+flags), pixel-clock MHz, then h/v timing numbers.
+pub fn parse_mode(line: &str) -> Option<Mode> {
+    let t = line.trim();
+    let mut it = t.split_whitespace();
+    let name = it.next()?.to_string();
+    if !name.contains('x') {
+        return None;
+    }
+    let rate_s = it.next()?; // "60.02*+" or "60.00"
+    let _current = rate_s.contains('*');
+    let interlaced = name.ends_with('i') || rate_s.ends_with('i');
+    let clock_mhz: f64 = it.next()?.parse().ok()?; // pixel clock MHz
+    let nums: Vec<u32> = it.filter_map(|s| s.parse().ok()).collect();
+    if nums.len() < 8 {
+        return None;
+    }
+    Some(Mode {
+        name,
+        clock_mhz,
+        h_active: nums[0],
+        h_sync: nums[1],
+        h_total: nums[3],
+        v_active: nums[4],
+        v_sync: nums[5],
+        v_total: nums[7],
+        interlaced,
+    })
 }
 
-impl MultiMonitor {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            monitors: BTreeMap::new(),
-            events: BTreeMap::new(),
+/// Parse full xrandr output.
+pub fn parse_xrandr(text: &str) -> Vec<Output> {
+    let mut outs: Vec<Output> = Vec::new();
+    let mut cur: Option<usize> = None;
+    for line in text.lines() {
+        // output header: "eDP-1 connected primary 1920x1080+0+0 (normal...) 344mm x 194mm"
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
         }
-    }
-
-    pub fn add_monitor(&mut self, item: Monitor) -> Result<(), MultiMonitorError> {
-        if item.name.trim().is_empty() {
-            return Err(MultiMonitorError::EmptyMonitorName);
-        }
-        let id = item.id.clone();
-        if self.monitors.contains_key(&id) {
-            return Err(MultiMonitorError::DuplicateMonitor(id.clone()));
-        }
-        self.monitors.insert(id, item);
-        Ok(())
-    }
-
-    pub fn monitor_count(&self) -> usize {
-        self.monitors.len()
-    }
-
-    pub fn get_monitor(&self, id: &str) -> Option<&Monitor> {
-        self.monitors.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), MultiMonitorError> {
-        if event.subject.trim().is_empty() {
-            return Err(MultiMonitorError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn monitors(&self) -> impl Iterator<Item = &Monitor> {
-        self.monitors.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.monitors.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, MultiMonitorError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(MultiMonitorError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || MultiMonitorError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_monitor(Monitor {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+        // mode lines are deeply indented
+        if line.starts_with("  ") && !t.contains("connected") && !t.contains("disconnected") {
+            if let Some(m) = parse_mode(t) {
+                if let Some(i) = cur {
+                    outs[i].modes.push(m);
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+            }
+            continue;
+        }
+        let mut it = t.split_whitespace();
+        let name = it.next().unwrap_or("").to_string();
+        if name.is_empty() || name == "Screen" {
+            continue;
+        }
+        let conn = it.next().unwrap_or("");
+        if conn != "connected" && conn != "disconnected" && conn != "unknown" {
+            continue;
+        }
+        let mut primary = false;
+        let mut rest: Vec<&str> = Vec::new();
+        for tok in it {
+            if tok == "primary" {
+                primary = true;
+            } else {
+                rest.push(tok);
             }
         }
-        Ok(store)
+        // geometry "1920x1080+0+0" if connected
+        let mut out = Output {
+            name,
+            connected: conn == "connected",
+            primary,
+            current_mode: None,
+            width_px: None,
+            height_px: None,
+            x: None,
+            y: None,
+            width_mm: None,
+            height_mm: None,
+            modes: vec![],
+        };
+        if out.connected {
+            // geometry token: "1920x1080+0+0" possibly with trailing ")"
+            for tok in &rest {
+                let tok = tok.trim_end_matches(')');
+                if !tok.contains('x') || !tok.contains('+') {
+                    continue;
+                }
+                let mut segs = tok.split('+');
+                let res = segs.next().unwrap_or("");
+                let x = segs.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                let y = segs.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                if let Some((w, h)) = res.split_once('x') {
+                    if let (Ok(w), Ok(h)) = (w.parse(), h.parse()) {
+                        out.width_px = Some(w);
+                        out.height_px = Some(h);
+                        out.x = Some(x);
+                        out.y = Some(y);
+                        out.current_mode = Some(format!("{w}x{h}"));
+                        break;
+                    }
+                }
+            }
+            // physical size "344mm x 194mm" at end of line
+            let joined = rest.join(" ");
+            if let Some(pos) = joined.find("mm x ") {
+                let left = joined[..pos]
+                    .rsplit(' ')
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches("mm");
+                let right = joined[pos + 5..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches("mm");
+                out.width_mm = left.parse().ok();
+                out.height_mm = right.parse().ok();
+            }
+        }
+        outs.push(out);
+        cur = Some(outs.len() - 1);
     }
+    outs
+}
+
+/// Live xrandr parse.
+pub fn live() -> Vec<Output> {
+    let Ok(out) = std::process::Command::new("xrandr").output() else {
+        return vec![];
+    };
+    if !out.status.success() {
+        return vec![];
+    }
+    parse_xrandr(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// Connected outputs only.
+pub fn connected(outs: &[Output]) -> Vec<&Output> {
+    outs.iter().filter(|o| o.connected).collect()
+}
+
+/// Layout: sorted by x position.
+pub fn layout(outs: &[Output]) -> Vec<&Output> {
+    let mut c = connected(outs);
+    c.sort_by_key(|o| o.x.unwrap_or(0));
+    c
+}
+
+/// Total desktop bounds.
+pub fn bounds(outs: &[Output]) -> Option<(i32, i32, u32, u32)> {
+    let c = connected(outs);
+    if c.is_empty() {
+        return None;
+    }
+    let mut min_x = i32::MAX;
+    let mut min_y = i32::MAX;
+    let mut max_x = i32::MIN;
+    let mut max_y = i32::MIN;
+    for o in c {
+        let x = o.x.unwrap_or(0);
+        let y = o.y.unwrap_or(0);
+        let w = o.width_px.unwrap_or(0) as i32;
+        let h = o.height_px.unwrap_or(0) as i32;
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x + w);
+        max_y = max_y.max(y + h);
+    }
+    Some((min_x, min_y, (max_x - min_x) as u32, (max_y - min_y) as u32))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_monitor(id: &str, name: &str) -> Monitor {
-        Monitor {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parse_mode_line() {
+        let m =
+            parse_mode("  1920x1080     60.02*+ 148.50  1920 2008 2052 2200  1080 1084 1089 1125")
+                .unwrap();
+        assert_eq!(m.name, "1920x1080");
+        assert!((m.clock_mhz - 148.5).abs() < 0.01);
+        assert_eq!(m.h_active, 1920);
+        assert!((m.refresh() - 60.0).abs() < 0.1);
     }
 
     #[test]
-    fn test_create() {
-        let m = MultiMonitor::new("MultiMonitor");
-        assert_eq!(m.name, "MultiMonitor");
-        assert_eq!(m.monitor_count(), 0);
-        assert_eq!(m.event_count(), 0);
-    }
-
-    #[test]
-    fn test_add_monitor() {
-        let mut m = MultiMonitor::new("MultiMonitor");
-        m.add_monitor(sample_monitor("a1", "Alpha")).unwrap();
-        assert_eq!(m.monitor_count(), 1);
-        assert!(m.get_monitor("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = MultiMonitor::new("MultiMonitor");
-        assert!(m.add_monitor(sample_monitor("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = MultiMonitor::new("MultiMonitor");
-        m.add_monitor(sample_monitor("x", "One")).unwrap();
-        assert!(m.add_monitor(sample_monitor("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = MultiMonitor::new("MultiMonitor");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn parse_output() {
+        let t = "Screen 0: minimum 320 x 200, current 3840 x 1080, maximum 16384 x 16384\n\
+eDP-1 connected primary 1920x1080+0+0 (normal left inverted right x axis y axis) 344mm x 194mm\n   1920x1080     60.02*+  148.50  2000 1180 1214 1264 1364  1080 1083 1088 1111 1118\n   1680x1050     59.95    146.25  1792 1848 1872 1904  1050 1053 1059 1088 1089\nHDMI-1 disconnected (normal left inverted right x axis y axis)\n";
+        let v = parse_xrandr(t);
+        assert_eq!(v.len(), 2);
+        assert!(v[0].connected && v[0].primary);
+        assert_eq!(v[0].width_px, Some(1920));
+        assert_eq!(v[0].x, Some(0));
+        assert_eq!(v[0].width_mm, Some(344));
+        assert_eq!(v[0].modes.len(), 2);
+        assert!(!v[1].connected);
     }
 }
