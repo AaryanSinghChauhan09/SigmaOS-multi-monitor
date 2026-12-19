@@ -1,6 +1,6 @@
 ---
 name: sigmaos-multi-monitor-maintenance
-description: Maintain SigmaOS-multi-monitor (system): multi monitor
+description: "Maintain SigmaOS-multi-monitor (system): multi monitor"
 ---
 
 # SigmaOS-multi-monitor Maintenance & Parity Skill
