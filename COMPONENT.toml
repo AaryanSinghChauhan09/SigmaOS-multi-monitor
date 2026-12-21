@@ -7,7 +7,7 @@ description = "xrandr output/mode inventory"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-multi-monitor"]
 depends_on = []
 
 [maturity]
