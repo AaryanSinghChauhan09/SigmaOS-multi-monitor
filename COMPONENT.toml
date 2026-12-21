@@ -3,7 +3,7 @@ name = "SigmaOS-multi-monitor"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "multi monitor"
+description = "SigmaOS-multi-monitor — Desktop component for SigmaOS."
 upstream = []
 
 [contract]
