@@ -1,6 +1,6 @@
 # SigmaOS-multi-monitor
 
-- **Description:** multi monitor
+- **Description:** SigmaOS-multi-monitor — Desktop component for SigmaOS.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~276 non-empty LOC
 - **Tests:** `tests/` present
