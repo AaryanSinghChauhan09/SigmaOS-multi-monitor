@@ -4,7 +4,7 @@ multi monitor
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-multi-monitor`
 - **Maturity:** Implemented
 - **Language:** rust
 
