@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** multi monitor
+- **Description:** xrandr output/mode inventory
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-multi-monitor` · Version `0.1.0` · Kind `desktop` · Category `Desktop`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No

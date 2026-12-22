@@ -1,6 +1,6 @@
 # SigmaOS-multi-monitor
 
-- **Description:** SigmaOS-multi-monitor — Desktop component for SigmaOS.
+- **Description:** xrandr output/mode inventory
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~276 non-empty LOC
 - **Tests:** `tests/` present
