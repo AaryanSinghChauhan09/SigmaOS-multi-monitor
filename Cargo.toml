@@ -3,7 +3,7 @@ name = "SigmaOS-multi-monitor"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS multi-monitor component - desktop"
+description = "xrandr output/mode inventory"
 
 [lib]
 name = "multi_monitor"
